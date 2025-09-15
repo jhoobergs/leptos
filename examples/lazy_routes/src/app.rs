@@ -1,7 +1,7 @@
 use leptos::{prelude::*, task::spawn_local};
 use leptos_router::{
-    components::{Outlet, ParentRoute, Route, Router, Routes},
-    lazy_route, Lazy, LazyRoute, StaticSegment,
+    NavigateOptions,
+    components::{Outlet, ParentRoute, Route, Router, Routes}, hooks::{use_navigate, use_query}, lazy_route, Lazy, LazyRoute, StaticSegment, params::Params
 };
 use serde::{Deserialize, Serialize};
 
@@ -33,7 +33,9 @@ pub fn App() -> impl IntoView {
             <a href="/">"A"</a> " | "
             <a href="/b">"B"</a> " | "
             <a href="/c">"C"</a> " | "
-            <a href="/d">"D"</a>
+            <a href="/d">"D"</a> " | "
+            <a href="/year">"BUG"</a> " | "
+            <a href="/year_shared_signal">"BUG2"</a>
             <span style="float: right" id="navigating">
                 {move || is_routing.get().then_some("Navigating...")}
             </span>
@@ -47,8 +49,166 @@ pub fn App() -> impl IntoView {
                 <ParentRoute path=StaticSegment("d") view={Lazy::<ViewD>::new()}>
                     <Route path=StaticSegment("") view={Lazy::<ViewE>::new()}/>
                 </ParentRoute>
+                <Route path=StaticSegment("year") view={Lazy::<YearOverview>::new()} />
+                <Route path=StaticSegment("year_shared_signal") view={Lazy::<YearOverviewSharedSignal>::new()} />
             </Routes>
         </Router>
+    }
+}
+
+
+#[derive(Clone)]
+pub struct YearOverview {
+    resource: Resource<Result<String, ServerFnError>>
+}
+
+#[derive(Params, PartialEq)]
+struct YearQuery {
+    year: Option<String>
+}
+
+#[server]
+async fn echo_year(year: Option<String>) -> Result<String, ServerFnError>  {
+    Ok(year.unwrap_or("FUTURE".to_string()))
+}
+
+/// A macro which can be used to get a signal for a specific param value.
+macro_rules! param_signal {
+    ($var: ident, $field: ident) => {
+        Signal::derive(move || {
+            $var.with(|params| {
+                params
+                    .as_ref()
+                    .map(|params| params.$field.clone())
+                    .ok()
+                    .flatten()
+            })
+        })
+    };
+}
+
+
+// ISSUE: the reactivity of the year query parameter works when we load the page directly, but not if we navigate to it from somewhere else.
+
+#[lazy_route]
+impl LazyRoute for YearOverview {
+    fn data() -> Self {
+        let query = use_query::<YearQuery>();
+        let year_opt = param_signal!(query, year);
+
+        let resource = Resource::new(
+            move || year_opt.get(),
+            move |year_opt| async move { 
+                echo_year(year_opt).await            
+            },
+        );
+
+        Self {
+            resource
+        }
+    }
+
+    fn view(this: Self) -> AnyView {
+        // Needs to be duplicated, as the signal is disposed of otherwise? (cannot put it in the struct)
+        let query = use_query::<YearQuery>();
+        let year_opt = param_signal!(query, year);
+
+
+        view!{
+                <p>
+                    "Click on the links below. The query param value will change, but the resource will not refetch itself, so the answer from the server does not change."
+                </p>
+                <p>
+                    "if you reload this page (on the /year path) it will work."
+                </p>
+
+                <div>
+                <ul>
+                    <li><a href="?year=2024">2024</a></li>
+                    <li><a href="?year=2025">2025</a></li>
+                </ul>
+                </div>
+                
+                <div>
+                {
+                    move || {
+                        let value = year_opt.get();
+                        format!("From query param: {:?}", value)
+                    }
+                }
+                </div>
+
+                <Suspense>
+                {
+                    move || this.resource.get().map(|x| format!("From server: {:?}", x))
+                }
+                </Suspense>
+        }.into_any()
+    }
+}
+
+
+#[derive(Clone)]
+pub struct YearOverviewSharedSignal {
+    // THIS SIGNAL IS DROPPED AND NOT USEABLE IN THE view function.
+    year_opt: Signal<Option<String>>,
+    resource: Resource<Result<String, ServerFnError>>,
+}
+
+#[lazy_route]
+impl LazyRoute for YearOverviewSharedSignal {
+    fn data() -> Self {
+        let query = use_query::<YearQuery>();
+        let year_opt = param_signal!(query, year);
+
+        let resource = Resource::new(
+            move || year_opt.get(),
+            move |year_opt| async move { 
+                echo_year(year_opt).await            
+            },
+        );
+
+        Self {
+            year_opt,
+            resource
+        }
+    }
+
+    fn view(this: Self) -> AnyView {
+        view!{
+                <p>
+                    "The signal for the year query parameter is here put into the struct and does not seem to react to a change in the query parameter. 
+                    In my project it even error with a 'signal dropped' error, but I cannot reproduce that here."
+                </p>
+                <p>
+                    "if you reload this page (on the /year_shared_signal path) it will work."
+                </p>
+
+
+                <div>
+                <ul>
+                    <li><a href="?year=2024">2024</a></li>
+                    <li><a href="?year=2025">2025</a></li>
+                </ul>
+                </div>
+
+                <div>
+                {
+                   
+                   move || {
+                        let value = this.year_opt.get();
+                        format!("From query param: {:?}", value)
+                    }
+                    
+                }
+                </div>
+                
+                <Suspense>
+                {
+                    move || this.resource.get().map(|x| format!("From server: {:?}", x))
+                }
+                </Suspense>
+        }.into_any()
     }
 }
 
