@@ -24,7 +24,7 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
 
 #[component]
 pub fn App() -> impl IntoView {
-    let count = RwSignal::new(0);
+    let count = RwSignal::new(0usize);
     provide_context(count);
     let (is_routing, set_is_routing) = signal(false);
 
@@ -32,8 +32,10 @@ pub fn App() -> impl IntoView {
         <nav id="nav" style="width: 100%">
             <a href="/">"A"</a> " | "
             <a href="/b">"B"</a> " | "
-            <a href="/c">"C"</a> " | "
-            <a href="/d">"D"</a>
+            <a href="/c">"C data"</a> " | "
+            <a href="/c2">"C view"</a> " | "
+            <a href="/d/1">"D data"</a> "| "
+            <a href="/d/2">"D view"</a>
             <span style="float: right" id="navigating">
                 {move || is_routing.get().then_some("Navigating...")}
             </span>
@@ -43,9 +45,11 @@ pub fn App() -> impl IntoView {
                 <Route path=StaticSegment("") view=ViewA/>
                 <Route path=StaticSegment("b") view=ViewB/>
                 <Route path=StaticSegment("c") view={Lazy::<ViewC>::new()}/>
+                <Route path=StaticSegment("c2") view={Lazy::<ViewC2>::new()}/>
                 // you can nest lazy routes, and there data and views will all load concurrently
                 <ParentRoute path=StaticSegment("d") view={Lazy::<ViewD>::new()}>
-                    <Route path=StaticSegment("") view={Lazy::<ViewE>::new()}/>
+                    <Route path=StaticSegment("1") view={Lazy::<ViewE>::new()}/>
+                    <Route path=StaticSegment("2") view={Lazy::<ViewE2>::new()}/>
                 </ParentRoute>
             </Routes>
         </Router>
@@ -179,6 +183,9 @@ pub struct ViewC {
 #[lazy_route]
 impl LazyRoute for ViewC {
     fn data() -> Self {
+        let count = use_context::<RwSignal<usize>>().unwrap();
+        leptos::logging::log!("C DATA {}", count.get());
+
         // the data method itself is synchronous: it typically creates things like Resources,
         // which are created synchronously but spawn an async data-loading task
         // if you want further code-splitting, however, you can create a lazy function to load the data!
@@ -204,6 +211,7 @@ impl LazyRoute for ViewC {
             ]
         }
 
+
         Self {
             data: LocalResource::new(lazy_data),
         }
@@ -227,6 +235,86 @@ impl LazyRoute for ViewC {
         };
         view! {
             <p id="page">"View C"</p>
+            <hr/>
+            <Suspense fallback=|| view! { <p id="loading">"Loading..."</p> }>
+                <ul>{albums}</ul>
+            </Suspense>
+        }
+        .into_any()
+    }
+}
+
+// View C2: a lazy view, and some data, loaded in parallel when we navigate to /c.
+#[derive(Clone)]
+pub struct ViewC2 {
+    data: LocalResource<Vec<Album>>,
+}
+
+// Lazy-loaded routes need to implement the LazyRoute trait. They define a "route data" struct,
+// which is created with `::data()`, and then a separate view function which is lazily loaded.
+//
+// This is important because it allows us to concurrently 1) load the route data, and 2) lazily
+// load the component, rather than creating a "waterfall" where we can't start loading the route
+// data until we've received the view.
+//
+// The `#[lazy_route]` macro makes `view` into a lazy-loaded inner function, replacing `self` with
+// `this`.
+#[lazy_route]
+impl LazyRoute for ViewC2 {
+    fn data() -> Self {
+
+        // the data method itself is synchronous: it typically creates things like Resources,
+        // which are created synchronously but spawn an async data-loading task
+        // if you want further code-splitting, however, you can create a lazy function to load the data!
+        #[lazy]
+        async fn lazy_data() -> Vec<Album> {
+            gloo_timers::future::TimeoutFuture::new(250).await;
+            vec![
+                Album {
+                    user_id: 1,
+                    id: 1,
+                    title: "quidem molestiae enim".into(),
+                },
+                Album {
+                    user_id: 1,
+                    id: 2,
+                    title: "sunt qui excepturi placeat culpa".into(),
+                },
+                Album {
+                    user_id: 1,
+                    id: 3,
+                    title: "omnis laborum odio".into(),
+                },
+            ]
+        }
+
+
+        Self {
+            data: LocalResource::new(lazy_data),
+        }
+    }
+
+    fn view(this: Self) -> AnyView {
+        let count = use_context::<RwSignal<usize>>().unwrap();
+        leptos::logging::log!("C VIEW {}", count.get());
+
+        let albums = move || {
+            Suspend::new(async move {
+                this.data
+                    .await
+                    .into_iter()
+                    .map(|album| {
+                        view! {
+                            <li id=format!("{}-{}", album.user_id, album.id)>
+                                {album.title}
+                            </li>
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        view! {
+            <p id="page">"View C2"</p>
             <hr/>
             <Suspense fallback=|| view! { <p id="loading">"Loading..."</p> }>
                 <ul>{albums}</ul>
@@ -297,9 +385,14 @@ impl LazyRoute for ViewD {
             <p id="page">"View D"</p>
             <hr/>
             <Suspense fallback=|| view! { <p id="loading">"Loading..."</p> }>
+                {
+                  // provide context in suspens of the lazyroute
+                  let count2 = RwSignal::new(0isize);
+                  provide_context(count2);
+                }
                 <ul>{items}</ul>
+                <Outlet/>
             </Suspense>
-            <Outlet/>
         }
         .into_any()
     }
@@ -321,8 +414,9 @@ struct ViewE {
 #[lazy_route]
 impl LazyRoute for ViewE {
     fn data() -> Self {
+        let count = use_context::<RwSignal<isize>>().unwrap();
         Self {
-            data: Resource::new(|| (), |_| e_data()),
+            data: Resource::new(move || count.get(), |count| e_data(count)),
         }
     }
 
@@ -338,7 +432,43 @@ impl LazyRoute for ViewE {
             })
         };
         view! {
-            <p id="page">"View E"</p>
+            <p id="page">"View E data"</p>
+            <hr/>
+            <Suspense fallback=|| view! { <p id="loading">"Loading..."</p> }>
+                <ul>{items}</ul>
+            </Suspense>
+        }
+        .into_any()
+    }
+}
+
+struct ViewE2 {
+    //data: Resource<Result<Vec<String>, ServerFnError>>,
+}
+
+#[lazy_route]
+impl LazyRoute for ViewE2 {
+    fn data() -> Self {
+        Self {
+            //data: Resource::new(|| (), |_| e_data()),
+        }
+    }
+
+    fn view(this: Self) -> AnyView {
+        let count = use_context::<RwSignal<isize>>().unwrap();
+        let data = Resource::new(move || count.get(), |count| e_data(count));
+        let items = move || {
+            Suspend::new(async move {
+                data
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|item| view! { <li>{item}</li> })
+                    .collect::<Vec<_>>()
+            })
+        };
+        view! {
+            <p id="page">"View E view"</p>
             <hr/>
             <Suspense fallback=|| view! { <p id="loading">"Loading..."</p> }>
                 <ul>{items}</ul>
@@ -349,7 +479,7 @@ impl LazyRoute for ViewE {
 }
 
 #[server]
-async fn e_data() -> Result<Vec<String>, ServerFnError> {
+async fn e_data(count: isize) -> Result<Vec<String>, ServerFnError> {
     tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-    Ok(vec!["foo".into(), "bar".into(), "baz".into()])
+    Ok(vec!["foo".into(), "bar".into(), "baz".into(), count.to_string()])
 }
